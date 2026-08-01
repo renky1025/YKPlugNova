@@ -21,6 +21,10 @@
 # misc
 .DS_Store
 *.pem
+**/__pycache__/
+**/.venv/
+.workbuddy/
+CLAUDE.md
 
 # debug
 npm-debug.log*

@@ -1,9 +1,11 @@
-#!/Users/kyren/workspace/downloadapp/.venv/bin/python
+#!/Users/kyren/workspace/chrome-plugins-v1/x-youtube-video-download/native-host/.venv/bin/python
 """DownloadApp Native Messaging Host for Chrome Extension.
 
 Communicates with the Chrome extension via stdin/stdout using Chrome's native
 messaging protocol: each message is a 4-byte little-endian length prefix
 followed by UTF-8 encoded JSON.
+
+All dependencies are self-contained within this directory.
 """
 
 from __future__ import annotations
@@ -27,25 +29,28 @@ def _check_python_version() -> str | None:
 
 _PYTHON_VERSION_ERROR = _check_python_version()
 
-# Add project root to path so we can import core modules.
-# The host lives at <project_root>/chrome-extension/native-host/downloadapp_host.py,
-# so we need three dirname() calls to reach the project root.
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-if _PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, _PROJECT_ROOT)
+# Add native-host directory to path so we can import core modules.
+# The host lives at <native-host>/downloadapp_host.py and core/ is at <native-host>/core/.
+_NATIVE_HOST_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _NATIVE_HOST_DIR not in sys.path:
+    sys.path.insert(0, _NATIVE_HOST_DIR)
 
 # Lazy imports so missing dependencies don't crash the host before it can report errors
 _core_import_error: str | None = _PYTHON_VERSION_ERROR
 try:
     if _PYTHON_VERSION_ERROR is None:
-        from core.direct_downloader import DirectDownloader
+        from core.direct_downloader import DirectDownloader, _ffmpeg_cmd
         from core.downloader import HlsDownloader
+        from core.merge import build_mux_command, run_command
         from core.models import ProbeCandidate
         from core.probe import probe_page
 except Exception as _exc:
     _core_import_error = str(_exc)
     DirectDownloader = None  # type: ignore[misc,assignment]
     HlsDownloader = None  # type: ignore[misc,assignment]
+    build_mux_command = None  # type: ignore[misc,assignment]
+    run_command = None  # type: ignore[misc,assignment]
+    _ffmpeg_cmd = None  # type: ignore[misc,assignment]
     ProbeCandidate = None  # type: ignore[misc,assignment]
     probe_page = None  # type: ignore[misc,assignment]
 
@@ -104,6 +109,78 @@ class Host:
             "total": total,
             "message": message,
         })
+
+    def _post_process_merge(self, artifacts: dict, output_dir: str, output_name: str) -> dict:
+        """下载后处理：如果产生了分离的视频(.mp4)和音频(.m4a)，用 ffmpeg 合二为一。
+
+        当 final_path 不存在或指向一个分离轨道文件时（比如 yt-dlp 合并失败），
+        自动在输出目录查找匹配的音视频文件并合并。
+        """
+        if build_mux_command is None or run_command is None:
+            return artifacts
+
+        from pathlib import Path
+
+        final_path_str = artifacts.get("final_path", "")
+        if not final_path_str:
+            return artifacts
+
+        final_path = Path(final_path_str)
+
+        # 如果 final_path 已存在且大小合理（>100KB），认为已就绪
+        if final_path.exists() and final_path.stat().st_size > 1024 * 100:
+            return artifacts
+
+        output_dir_path = Path(output_dir)
+        merged_path = output_dir_path / f"{output_name}.mp4"
+
+        # 方案一：artifacts 中已包含 video_path 和 audio_path（HlsDownloader 返回）
+        video_path_str = artifacts.get("video_path")
+        audio_path_str = artifacts.get("audio_path")
+        if video_path_str and audio_path_str:
+            vp = Path(video_path_str)
+            ap = Path(audio_path_str)
+            if vp.exists() and ap.exists() and vp != ap:
+                self._progress_callback("merge", 0, 100, f"合并: {vp.name} + {ap.name}")
+                try:
+                    ffmpeg = _ffmpeg_cmd() if _ffmpeg_cmd else "ffmpeg"
+                    run_command(build_mux_command(vp, ap, merged_path, ffmpeg_bin=ffmpeg))
+                    return {
+                        "final_path": str(merged_path),
+                        "video_path": str(vp),
+                        "audio_path": str(ap),
+                    }
+                except Exception:
+                    pass
+
+        # 方案二：扫描 output_dir 下 output_name* 的 mp4/m4a 文件
+        # yt-dlp 合并失败后的产物: name.f30080.mp4 + name.f30280.m4a
+        mp4_files = sorted(output_dir_path.glob(f"{output_name}*.mp4"))
+        m4a_files = sorted(output_dir_path.glob(f"{output_name}*.m4a"))
+
+        # 排除 final_path 自身
+        if final_path.exists():
+            mp4_files = [f for f in mp4_files if f.resolve() != final_path.resolve()]
+        # 排除合并目标本身
+        if merged_path.exists():
+            mp4_files = [f for f in mp4_files if f.resolve() != merged_path.resolve()]
+
+        if mp4_files and m4a_files:
+            best_video = max(mp4_files, key=lambda f: f.stat().st_size)
+            best_audio = max(m4a_files, key=lambda f: f.stat().st_size)
+            self._progress_callback("merge", 0, 100, f"合并: {best_video.name} + {best_audio.name}")
+            try:
+                ffmpeg = _ffmpeg_cmd() if _ffmpeg_cmd else "ffmpeg"
+                run_command(build_mux_command(best_video, best_audio, merged_path, ffmpeg_bin=ffmpeg))
+                return {
+                    "final_path": str(merged_path),
+                    "video_path": str(best_video),
+                    "audio_path": str(best_audio),
+                }
+            except Exception:
+                pass
+
+        return artifacts
 
     def _handle_probe(self, msg: dict) -> dict:
         if _core_import_error:
@@ -180,6 +257,8 @@ class Host:
 
         os.makedirs(output_dir, exist_ok=True)
 
+        use_proxy = req.get("use_proxy", True)
+
         self._reset_cancel()
 
         if candidate.kind == "direct_download":
@@ -192,7 +271,7 @@ class Host:
                 cancel_event=self._cancel_event,
             )
         else:
-            downloader = HlsDownloader(headers=headers)
+            downloader = HlsDownloader(headers=headers, use_proxy=use_proxy)
             artifacts = downloader.download_from_candidate(
                 candidate,
                 output_dir,
@@ -202,14 +281,19 @@ class Host:
                 cleanup=True,
             )
 
-        return {
-            "type": "result",
-            "cmd": "download",
-            "artifacts": {
+        result_artifacts = self._post_process_merge(
+            {
                 "final_path": str(artifacts.final_path),
                 "video_path": str(artifacts.video_path) if artifacts.video_path else None,
                 "audio_path": str(artifacts.audio_path) if artifacts.audio_path else None,
             },
+            output_dir,
+            output_name,
+        )
+        return {
+            "type": "result",
+            "cmd": "download",
+            "artifacts": result_artifacts,
         }
 
     def _handle_download(self, msg: dict) -> None:

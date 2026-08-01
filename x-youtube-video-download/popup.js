@@ -17,6 +17,7 @@ document.addEventListener('DOMContentLoaded', () => {
     progressBar: document.getElementById('progress-bar'),
     progressMessage: document.getElementById('progress-message'),
     logs: document.getElementById('logs'),
+    proxyToggle: document.getElementById('proxy-toggle'),
   };
 
   let currentPageUrl = '';
@@ -26,6 +27,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let selectedIndex = -1;
   let isDownloading = false;
   let activeTaskId = '';
+  let useProxy = true;
   let lastRenderedStateKey = '';
   let scanToken = 0;
 
@@ -152,32 +154,41 @@ document.addEventListener('DOMContentLoaded', () => {
     return '';
   }
 
-  async function fetchTextSafely(url) {
-    const response = await fetch(url, { method: 'GET', cache: 'no-store' });
-    const text = await response.text();
-    return { response, text };
-  }
-
   async function validateCandidateUrl(candidate) {
     try {
-      if (isLikelyPlaylistUrl(candidate.url)) {
-        const { response, text } = await fetchTextSafely(candidate.url);
-        const isPlaylist = response.ok && /#EXTM3U|#EXTINF|#EXT-X-STREAM-INF/.test(text);
+      const isPlaylistUrl = isLikelyPlaylistUrl(candidate.url);
+      const res = await chrome.runtime.sendMessage({
+        type: 'validate_url',
+        url: candidate.url,
+        isPlaylist: isPlaylistUrl
+      });
+
+      if (!res || !res.success) {
         return {
           ...candidate,
-          validationStatus: isPlaylist ? 'ok' : 'bad',
-          validationMessage: isPlaylist ? 'M3U8 有效' : `返回内容不是 M3U8 (${response.status})`,
-          inferredTitle: extractNameFromPlaylistText(text) || deriveNameFromUrl(candidate.url),
+          validationStatus: 'bad',
+          validationMessage: res?.error || '校验请求失败',
+          inferredTitle: deriveNameFromUrl(candidate.url),
         };
       }
 
-      const response = await fetch(candidate.url, { method: 'HEAD', cache: 'no-store' });
-      return {
-        ...candidate,
-        validationStatus: response.ok ? 'ok' : 'bad',
-        validationMessage: response.ok ? '地址可访问' : `HTTP ${response.status}`,
-        inferredTitle: deriveNameFromUrl(candidate.url),
-      };
+      if (isPlaylistUrl) {
+        const text = res.text || '';
+        const isPlaylist = res.ok && /#EXTM3U|#EXTINF|#EXT-X-STREAM-INF/.test(text);
+        return {
+          ...candidate,
+          validationStatus: isPlaylist ? 'ok' : 'bad',
+          validationMessage: isPlaylist ? 'M3U8 有效' : `返回内容不是 M3U8 (${res.status})`,
+          inferredTitle: extractNameFromPlaylistText(text) || deriveNameFromUrl(candidate.url),
+        };
+      } else {
+        return {
+          ...candidate,
+          validationStatus: res.ok ? 'ok' : 'bad',
+          validationMessage: res.ok ? '地址可访问' : `HTTP ${res.status}`,
+          inferredTitle: deriveNameFromUrl(candidate.url),
+        };
+      }
     } catch (error) {
       return {
         ...candidate,
@@ -330,6 +341,7 @@ document.addEventListener('DOMContentLoaded', () => {
     isDownloading = busy;
     els.downloadBtn.disabled = busy;
     els.directDownloadBtn.disabled = busy;
+    els.proxyToggle.disabled = busy;
     if (busy) {
       els.cancelBtn.classList.remove('hidden');
       els.progressSection.classList.remove('hidden');
@@ -394,7 +406,7 @@ document.addEventListener('DOMContentLoaded', () => {
     els.previewSection.classList.remove('hidden');
     els.previewVideo.src = candidate.url;
     els.previewVideo.load();
-    els.previewVideo.play()?.catch(() => {});
+    // 自动播放已禁用，用户手动播放即可
   }
 
   function closePreview() {
@@ -410,9 +422,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     if (candidate.validationStatus === 'bad') {
-      log(`候选地址不可用，已阻止下载: ${candidate.validationMessage}`, 'error');
-      setStatus('候选失效', 'error');
-      return;
+      log(`提示: 候选地址校验未通过 (${candidate.validationMessage})，仍将尝试下载...`, 'warn');
     }
     const outputName = buildOutputName(candidate);
     setDownloadUiBusy(true);
@@ -433,6 +443,7 @@ document.addEventListener('DOMContentLoaded', () => {
           'Referer': currentPageUrl || '',
           'User-Agent': navigator.userAgent,
         },
+        use_proxy: useProxy,
         candidate: { url: candidate.url, kind: candidate.kind || 'media', score: 0, source: '', note: '', has_drm: false, drm_types: [] },
       },
     }, 15000).then(res => {
@@ -560,6 +571,19 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
   }).catch(() => {});
+
+  // 代理开关：读取持久化状态并监听变化
+  chrome.storage.local.get('useProxy').then((result) => {
+    if (result && Object.prototype.hasOwnProperty.call(result, 'useProxy')) {
+      useProxy = result.useProxy;
+      els.proxyToggle.checked = useProxy;
+    }
+  }).catch(() => {});
+  els.proxyToggle.addEventListener('change', () => {
+    useProxy = els.proxyToggle.checked;
+    chrome.storage.local.set({ useProxy }).catch(() => {});
+    log(`代理已${useProxy ? '启用' : '禁用'}`, 'info');
+  });
 
   // 探测
   els.probeBtn.addEventListener('click', () => {

@@ -184,6 +184,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'validate_url') {
+    const { url, isPlaylist } = msg;
+    if (isPlaylist) {
+      fetch(url, { method: 'GET', cache: 'no-store' })
+        .then(async (response) => {
+          const text = await response.text();
+          sendResponse({
+            success: true,
+            ok: response.ok,
+            status: response.status,
+            text: text
+          });
+        })
+        .catch((error) => {
+          sendResponse({
+            success: false,
+            error: error.message
+          });
+        });
+    } else {
+      fetch(url, { method: 'HEAD', cache: 'no-store' })
+        .then((response) => {
+          sendResponse({
+            success: true,
+            ok: response.ok,
+            status: response.status
+          });
+        })
+        .catch((error) => {
+          sendResponse({
+            success: false,
+            error: error.message
+          });
+        });
+    }
+    return true;
+  }
+
   if (msg.type === 'get_download_state') {
     sendResponse({ success: true, state: cloneDownloadState() });
     return false;
