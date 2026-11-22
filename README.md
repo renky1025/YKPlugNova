@@ -56,6 +56,21 @@ Extract main content from web pages and convert it into clean Markdown with a re
 
 ---
 
+## 4. Glados Auto Check-in
+![Glados auto check-in](/assets/glados-auto-checkin.png)
+`glados-auto-checkin/`
+
+One-click daily check-in on the Glados console: click the Cloudflare Turnstile checkbox and the Checkin button for you.
+
+- Trusted input via `chrome.debugger` + CDP `Input.dispatchMouseEvent` (`isTrusted=true`), which Turnstile accepts
+- Locates the widget by walking the CDP node tree through closed shadow roots — `querySelectorAll` cannot reach it
+- Four-tier fallback: exact checkbox node → widget iframe geometry → text anchor → point probe upward from the Checkin button
+- Built-in diagnose view dumping every candidate it found, plus a configurable verification wait
+
+[Details →](glados-auto-checkin/README.md)
+
+---
+
 ## General Installation
 
 All extensions are loaded via Chrome developer mode:

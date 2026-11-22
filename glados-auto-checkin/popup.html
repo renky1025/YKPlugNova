@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Glados 自动签到</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="card">
+      <header class="head">
+        <div class="brand">
+          <span class="dot"></span>
+          <h1>Glados 自动签到</h1>
+        </div>
+        <span id="runBadge" class="badge">空闲</span>
+      </header>
+
+      <section class="field">
+        <label for="waitRange">
+          验证等待时间 <span id="waitValue" class="wait-value">4.0s</span>
+        </label>
+        <input id="waitRange" type="range" min="2000" max="12000" step="500" value="4000" />
+        <p class="hint">Turnstile 通常 1–3s 完成；时间偏短可能未通过验证。</p>
+      </section>
+
+      <div class="actions">
+        <button id="startBtn" type="button" class="primary">立即签到</button>
+        <button id="diagBtn" type="button" class="ghost" title="查看页面检测到的人机验证组件与按钮">诊断</button>
+      </div>
+
+      <section class="status" aria-live="polite">
+        <div class="stage-row">
+          <span id="stageIcon" class="spinner" hidden></span>
+          <span id="stageLabel">就绪</span>
+        </div>
+        <pre id="detail"></pre>
+      </section>
+
+      <footer class="foot">仅在 glados.network 签到页生效 · 手动触发</footer>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>
