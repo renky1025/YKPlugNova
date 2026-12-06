@@ -2,6 +2,8 @@
   if (window.__geminiMcpBridgeLoaded) return;
   window.__geminiMcpBridgeLoaded = true;
 
+  const activeEvaluators = new Map();
+
   const SITE_ADAPTERS = {
     gemini: {
       name: "Gemini",
@@ -13,12 +15,12 @@
         'rich-textarea [contenteditable="true"]',
         'div.ql-editor[contenteditable="true"]',
         '[contenteditable="true"][role="textbox"]',
-        'rich-textarea textarea',
+        "rich-textarea textarea",
         '[contenteditable="true"]',
       ],
       sendSelectors: [
         'button[data-test-id="send-button"]',
-        'button.send-button',
+        "button.send-button",
         'button[aria-label="Send message"]',
         'button[aria-label="Send"]',
         'button[aria-label="发送消息"]',
@@ -38,7 +40,7 @@
         'button[aria-label="停止"]',
         'button[mattooltip*="Stop" i]',
         'button[mattooltip*="停止"]',
-        'button .stop-icon',
+        "button .stop-icon",
       ],
       newChatSelectors: [
         'a[data-test-id="new-chat-button"]',
@@ -51,21 +53,46 @@
         'button[aria-label*="发起新对话"]',
         'a[href="/app"]',
       ],
+      modelPickerSelectors: [
+        'button[aria-label*="Open mode picker" i]',
+        'button[data-test-id="bard-mode-menu-button"]',
+        'button[data-test-id*="mode-picker"]',
+        'button[aria-label*="mode picker" i]',
+        'button[aria-label*="Switch model" i]',
+        'button[aria-label*="切换模型"]',
+        'bard-mode-switcher button',
+      ],
+      thinkingSubmenuKeywords: ["thinking level", "thinking", "思考深度", "思考"],
       responseSelectors: ["model-response", "message-content", ".model-response-text"],
+      userSelectors: ["user-query", ".user-query-container", '[data-test-id="user-query"]'],
+      thoughtSelectors: [
+        "model-thoughts",
+        '[data-test-id="thoughts-content"]',
+        ".thoughts-content",
+        ".thoughts-container",
+        ".thought-panel",
+      ],
       markdownSelectors: [".markdown", "message-content", ".model-response-text"],
       inputScopeSelector: "input-container, .input-area-container, .input-area, main",
       stopScopeSelector: "main",
       sidebarSelector: 'nav, bard-sidenav, conversations-list, [role="navigation"]',
       isEmptyHome: () => window.location.pathname === "/app",
+      extractConversationId: (url) => {
+        const s = String(url || window.location.href);
+        const gem = s.match(/\/gem\/[^/?#]+\/([a-zA-Z0-9_-]+)/);
+        if (gem) return gem[1];
+        const app = s.match(/\/app\/([a-zA-Z0-9_-]+)/);
+        return app ? app[1] : null;
+      },
     },
     chatgpt: {
       name: "ChatGPT",
       inputSelectors: [
         '#prompt-textarea[contenteditable="true"]',
-        'div.ProseMirror#prompt-textarea',
+        "div.ProseMirror#prompt-textarea",
         '[contenteditable="true"][aria-label*="ChatGPT" i]',
         '[contenteditable="true"][data-id="root"]',
-        'textarea#prompt-textarea',
+        "textarea#prompt-textarea",
         '[contenteditable="true"]',
       ],
       sendSelectors: [
@@ -93,20 +120,57 @@
         'a[aria-label*="新聊天"]',
         'a[href="/"]',
       ],
+      modelPickerSelectors: [
+        'button[data-testid="model-switcher-dropdown-button"]',
+        'button[aria-label*="Model selector" i]',
+        'button[aria-label*="选择模型"]',
+      ],
+      thinkingSubmenuKeywords: ["reasoning effort", "thinking", "推理", "思考"],
       responseSelectors: [
-        '[data-response-body]',
+        "[data-response-body]",
         '[data-message-author-role="assistant"]',
         'article[data-turn="assistant"]',
+      ],
+      userSelectors: ['[data-message-author-role="user"]', 'article[data-turn="user"]'],
+      thoughtSelectors: [
+        '[data-testid="reasoning-recap"]',
+        '[data-testid*="thought"]',
+        ".reasoning-summary",
+        "details",
       ],
       markdownSelectors: ["[data-response-body]", ".markdown", ".prose"],
       inputScopeSelector: 'form, [data-type="unified-composer"], main',
       stopScopeSelector: "form, main",
       sidebarSelector: 'nav, aside, [role="navigation"]',
       isEmptyHome: () => window.location.pathname === "/",
+      extractConversationId: (url) => {
+        const s = String(url || window.location.href);
+        const g = s.match(/\/g\/[^/?#]+\/c\/([a-zA-Z0-9_-]+)/);
+        if (g) return g[1];
+        const c = s.match(/\/c\/([a-zA-Z0-9_-]+)/);
+        return c ? c[1] : null;
+      },
     },
   };
 
+  const NOISE_CLASS_PATTERNS = [
+    "cdk-visually-hidden",
+    "sr-only",
+    "visually-hidden",
+    "source-footnote",
+    "sources-carousel",
+    "citation-pill",
+    "code-block-decoration",
+  ];
+
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function normalizeText(value) {
+    return String(value || "")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim();
+  }
 
   function detectSite(requestedSite) {
     if (requestedSite && SITE_ADAPTERS[requestedSite]) {
@@ -141,6 +205,38 @@
       }
     }
     return null;
+  }
+
+  function isNoiseElement(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+    const tag = node.tagName.toUpperCase();
+    if (
+      tag === "SCRIPT" ||
+      tag === "STYLE" ||
+      tag === "NOSCRIPT" ||
+      tag === "BUTTON" ||
+      tag === "MAT-ICON" ||
+      tag === "SVG" ||
+      tag === "MODEL-THOUGHTS" ||
+      tag === "SOURCES-CAROUSEL-INLINE" ||
+      tag === "SOURCE-FOOTNOTE"
+    ) {
+      return true;
+    }
+    if (node.getAttribute("aria-hidden") === "true") {
+      return true;
+    }
+    const testId = (node.getAttribute("data-testid") || node.getAttribute("data-test-id") || "").toLowerCase();
+    if (testId.includes("thought") || testId.includes("reasoning-recap")) {
+      return true;
+    }
+    const cls = typeof node.className === "string" ? node.className.toLowerCase() : "";
+    if (cls) {
+      for (const pattern of NOISE_CLASS_PATTERNS) {
+        if (cls.includes(pattern)) return true;
+      }
+    }
+    return false;
   }
 
   async function waitForInputElement(adapter, timeoutMs = 10_000) {
@@ -220,6 +316,310 @@
     return true;
   }
 
+  function readCurrentModel(adapter) {
+    const picker = findFirstVisible(adapter.modelPickerSelectors);
+    if (!picker) return null;
+    const label = (picker.innerText || picker.textContent || picker.getAttribute("aria-label") || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return label || null;
+  }
+
+  function readCurrentThinking() {
+    const slider = document.querySelector('input[type="range"][aria-label*="reason" i], [role="slider"][aria-label*="reason" i]');
+    if (slider) {
+      return slider.getAttribute("aria-valuetext") || slider.getAttribute("aria-valuenow") || slider.value || null;
+    }
+    const checked = Array.from(document.querySelectorAll('[role="menuitemradio"][aria-checked="true"]'));
+    for (const item of checked) {
+      const text = (item.innerText || item.textContent || "").trim();
+      if (/low|medium|high|max|minimal|extended|低|中|高/i.test(text)) {
+        return text;
+      }
+    }
+    return null;
+  }
+
+  function findMenuOption(candidates, targetText) {
+    const target = normalizeText(targetText);
+    let exact = null;
+    let partial = null;
+    for (const el of candidates) {
+      if (!isVisible(el)) continue;
+      const text = normalizeText(el.innerText || el.textContent || el.getAttribute("aria-label") || "");
+      if (!text) continue;
+      if (text === target) {
+        exact = el;
+        break;
+      }
+      if (!partial && (text.includes(target) || target.includes(text))) {
+        partial = el;
+      }
+    }
+    return exact || partial;
+  }
+
+  function getVisibleMenuItems() {
+    const selectors = [
+      '[role="menuitemradio"]',
+      '[role="menuitem"]',
+      '[role="option"]',
+      '[data-testid^="model-switcher-"]',
+      ".mat-mdc-menu-item",
+    ];
+    const seen = new Set();
+    const items = [];
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (!seen.has(el) && isVisible(el)) {
+          seen.add(el);
+          items.push(el);
+        }
+      }
+    }
+    return items;
+  }
+
+  function closeOpenMenus() {
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true })
+    );
+  }
+
+  async function selectThinkingLevel(adapter, thinking) {
+    const target = normalizeText(thinking);
+
+    // 1. Check for reasoning effort range slider (ChatGPT style)
+    const slider = findFirstVisible([
+      'input[type="range"][aria-label*="reason" i]',
+      'input[type="range"][aria-label*="effort" i]',
+      'input[type="range"][aria-label*="think" i]',
+      '[role="slider"]',
+    ]);
+
+    if (slider && slider.tagName === "INPUT") {
+      const min = Number(slider.min || 0);
+      const max = Number(slider.max || 3);
+      const levelMap = {
+        off: min,
+        none: min,
+        minimal: min,
+        low: min,
+        medium: Math.round((min + max) / 2),
+        high: Math.max(min, max - (max - min >= 3 ? 1 : 0)),
+        max,
+        extended: max,
+      };
+      const numericTarget = /^\d+$/.test(target) ? Number(target) : levelMap[target];
+      if (numericTarget === undefined || numericTarget < min || numericTarget > max) {
+        throw new Error(`Unsupported thinking level "${thinking}" for slider range [${min}, ${max}]`);
+      }
+      const proto = Object.getPrototypeOf(slider);
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) {
+        setter.call(slider, String(numericTarget));
+      } else {
+        slider.value = String(numericTarget);
+      }
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+      slider.dispatchEvent(new Event("change", { bubbles: true }));
+      await sleep(200);
+
+      const actualNow = slider.getAttribute("aria-valuenow") || slider.value;
+      if (String(actualNow) !== String(numericTarget)) {
+        throw new Error(
+          `Thinking slider verification failed: expected ${numericTarget}, got ${actualNow}`
+        );
+      }
+      return slider.getAttribute("aria-valuetext") || String(actualNow);
+    }
+
+    // 2. Check submenu trigger or direct menu items (Gemini / menu-based thinking picker)
+    let items = getVisibleMenuItems();
+    const submenuTrigger = items.find((el) => {
+      const text = normalizeText(el.innerText || el.textContent || "");
+      return adapter.thinkingSubmenuKeywords.some((kw) => text.includes(kw));
+    });
+    if (submenuTrigger) {
+      submenuTrigger.click();
+      await sleep(300);
+      items = getVisibleMenuItems();
+    }
+
+    const option = findMenuOption(items, thinking);
+    if (!option) {
+      const available = items
+        .map((el) => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .slice(0, 12);
+      closeOpenMenus();
+      throw new Error(
+        `Thinking level "${thinking}" not found in ${adapter.name} menu. Available: ${available.join(", ") || "none"}`
+      );
+    }
+
+    option.click();
+    await sleep(300);
+
+    const checked =
+      option.getAttribute("aria-checked") === "true" || option.getAttribute("aria-selected") === "true";
+    const pickerText = normalizeText(readCurrentModel(adapter) || "");
+    const optionText = (option.innerText || option.textContent || "").replace(/\s+/g, " ").trim();
+    if (!checked && option.isConnected && !pickerText.includes(target)) {
+      closeOpenMenus();
+      throw new Error(
+        `Thinking level "${thinking}" selection could not be verified (aria-checked=${option.getAttribute("aria-checked")})`
+      );
+    }
+
+    return optionText || thinking;
+  }
+
+  async function selectModelAndThinking(adapter, { model, thinking }) {
+    let verifiedModel = readCurrentModel(adapter);
+    let verifiedThinking = readCurrentThinking();
+
+    if (!model && !thinking) {
+      return { model: verifiedModel, thinking: verifiedThinking };
+    }
+
+    const picker = findFirstVisible(adapter.modelPickerSelectors);
+    if (!picker) {
+      throw new Error(`Could not locate ${adapter.name} model/mode picker button`);
+    }
+
+    picker.click();
+    const deadline = Date.now() + 2_500;
+    let items = [];
+    while (Date.now() < deadline) {
+      items = getVisibleMenuItems();
+      if (items.length > 0) break;
+      await sleep(100);
+    }
+
+    if (model) {
+      const targetOption = findMenuOption(items, model);
+      if (!targetOption) {
+        const available = items
+          .map((el) => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim())
+          .filter(Boolean)
+          .slice(0, 12);
+        closeOpenMenus();
+        throw new Error(
+          `Model "${model}" not found in ${adapter.name} picker. Available: ${available.join(", ") || "none"}`
+        );
+      }
+
+      targetOption.click();
+      await sleep(350);
+
+      const targetNorm = normalizeText(model);
+      const afterPickerText = readCurrentModel(adapter) || "";
+      const pickerMatches = normalizeText(afterPickerText).includes(targetNorm);
+      const ariaChecked =
+        targetOption.getAttribute("aria-checked") === "true" ||
+        targetOption.getAttribute("aria-selected") === "true";
+
+      if (!pickerMatches && !ariaChecked) {
+        closeOpenMenus();
+        throw new Error(
+          `Model "${model}" verification failed after clicking option (picker text: "${afterPickerText}")`
+        );
+      }
+      verifiedModel = afterPickerText || model;
+    }
+
+    if (thinking) {
+      // Re-open picker if selecting model closed the menu
+      if (getVisibleMenuItems().length === 0) {
+        const reopenedPicker = findFirstVisible(adapter.modelPickerSelectors);
+        if (reopenedPicker) {
+          reopenedPicker.click();
+          await sleep(300);
+        }
+      }
+      verifiedThinking = await selectThinkingLevel(adapter, thinking);
+    }
+
+    closeOpenMenus();
+    await sleep(150);
+    return { model: verifiedModel, thinking: verifiedThinking };
+  }
+
+  function waitForManualConfirmation({ requestId, siteName, conversationId, model, thinking, timeoutMs }) {
+    return new Promise((resolve, reject) => {
+      const existing = document.getElementById("gemini-mcp-bridge-confirm-bar");
+      if (existing) existing.remove();
+
+      const bar = document.createElement("div");
+      bar.id = "gemini-mcp-bridge-confirm-bar";
+      bar.style.cssText = [
+        "position:fixed",
+        "right:20px",
+        "bottom:20px",
+        "z-index:2147483647",
+        "background:#111827",
+        "color:#f9fafb",
+        "padding:12px 14px",
+        "border-radius:10px",
+        "box-shadow:0 10px 25px rgba(0,0,0,0.35)",
+        "font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif",
+        "font-size:13px",
+        "display:flex",
+        "align-items:center",
+        "gap:10px",
+        "border:1px solid #374151",
+      ].join(";");
+
+      const info = document.createElement("div");
+      const metaParts = [siteName];
+      if (conversationId) metaParts.push(`cid:${conversationId.slice(0, 8)}`);
+      if (model) metaParts.push(model);
+      if (thinking) metaParts.push(`thinking:${thinking}`);
+      info.textContent = `MCP Ready (${metaParts.join(" · ")})`;
+
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.textContent = "Confirm & Send";
+      confirmBtn.style.cssText =
+        "background:#2563eb;color:#fff;border:none;border-radius:6px;padding:6px 10px;cursor:pointer;font-weight:600;";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.style.cssText =
+        "background:#374151;color:#f9fafb;border:none;border-radius:6px;padding:6px 10px;cursor:pointer;";
+
+      bar.appendChild(info);
+      bar.appendChild(confirmBtn);
+      bar.appendChild(cancelBtn);
+      document.body.appendChild(bar);
+
+      let settled = false;
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        bar.remove();
+      };
+
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error(`Timed out waiting for manual confirmation (${requestId})`));
+      }, timeoutMs);
+
+      confirmBtn.addEventListener("click", () => {
+        cleanup();
+        resolve();
+      });
+
+      cancelBtn.addEventListener("click", () => {
+        cleanup();
+        reject(new Error("Query cancelled by user at manual confirmation gate"));
+      });
+    });
+  }
+
   async function waitAndClickSend(adapter, inputEl, prompt, timeoutMs = 5_000) {
     const scope = inputEl?.closest(adapter.inputScopeSelector) || document;
     const deadline = Date.now() + timeoutMs;
@@ -245,7 +645,6 @@
         if (!remaining || remaining !== prompt.trim() || isStopButtonVisible(adapter)) {
           return;
         }
-        // Retry once via Enter + second click in case SPA hydration finished late
         inputEl.focus();
         inputEl.dispatchEvent(
           new KeyboardEvent("keydown", {
@@ -309,6 +708,23 @@
   function extractPlainText(node) {
     if (!node) return "";
     return (node.innerText || node.textContent || "").trim();
+  }
+
+  function extractThoughts(adapter, responseNode) {
+    if (!responseNode) return "";
+    const parts = [];
+    for (const selector of adapter.thoughtSelectors) {
+      const nodes = responseNode.querySelectorAll(selector);
+      for (const node of nodes) {
+        const clone = node.cloneNode(true);
+        clone.querySelectorAll("button, mat-icon, svg, .cdk-visually-hidden, .sr-only").forEach((el) => el.remove());
+        const text = (clone.innerText || clone.textContent || "").trim();
+        if (text && !parts.includes(text)) {
+          parts.push(text);
+        }
+      }
+    }
+    return parts.join("\n\n").trim();
   }
 
   function domToMarkdown(root) {
@@ -386,10 +802,15 @@
         return "";
       }
 
+      if (isNoiseElement(node)) {
+        return "";
+      }
+
       const tag = node.tagName.toUpperCase();
 
-      if (tag === "SCRIPT" || tag === "STYLE" || tag === "BUTTON" || tag === "MAT-ICON") {
-        return "";
+      if (tag === "TABLE-BLOCK") {
+        const innerTable = node.querySelector("table");
+        return innerTable ? convertTable(innerTable) : convertChildren(node, ctx);
       }
 
       if (tag === "CODE-BLOCK" || tag === "PRE") {
@@ -472,11 +893,56 @@
       .trim();
   }
 
-  function observeLatestResponse(adapter, { initialCount, initialLastText, quietMs, timeoutMs }) {
+  function extractConversationTurns(adapter, includeThoughts) {
+    const turns = [];
+    const combinedSelector = [...adapter.userSelectors, ...adapter.responseSelectors].join(", ");
+    const rawNodes = Array.from(document.querySelectorAll(combinedSelector));
+
+    // Deduplicate nested matches (keep outermost matching turn container)
+    const turnNodes = rawNodes.filter(
+      (node) => !rawNodes.some((other) => other !== node && other.contains(node))
+    );
+
+    for (const node of turnNodes) {
+      const isUser = adapter.userSelectors.some((sel) => node.matches(sel));
+      if (isUser) {
+        const text = extractPlainText(node);
+        const markdown = domToMarkdown(node) || text;
+        if (!text && !markdown) continue;
+        turns.push({
+          index: turns.length,
+          role: "user",
+          markdown,
+          text,
+        });
+      } else {
+        const container = getMarkdownContainer(adapter, node);
+        const text = extractPlainText(container);
+        const markdown = domToMarkdown(container) || text;
+        const thoughts = includeThoughts ? extractThoughts(adapter, node) : "";
+        if (!text && !markdown && !thoughts) continue;
+        const turn = {
+          index: turns.length,
+          role: "assistant",
+          markdown,
+          text,
+        };
+        if (thoughts) {
+          turn.thoughts = thoughts;
+        }
+        turns.push(turn);
+      }
+    }
+
+    return turns;
+  }
+
+  function observeLatestResponse(adapter, { requestId, initialCount, initialLastText, quietMs, timeoutMs, includeThoughts }) {
     return new Promise((resolve, reject) => {
       let settled = false;
       let hasStarted = false;
       let lastSeenText = "";
+      let lastChangedAt = Date.now();
       let quietTimer = null;
 
       const observer = new MutationObserver(() => evaluate());
@@ -489,6 +955,7 @@
       function cleanup() {
         if (settled) return;
         settled = true;
+        activeEvaluators.delete(requestId);
         observer.disconnect();
         clearInterval(pollTimer);
         clearTimeout(hardTimer);
@@ -504,31 +971,35 @@
         return nodes.length > 0 && text !== initialLastText;
       }
 
+      function finishIfStable() {
+        if (settled) return;
+        if (isStopButtonVisible(adapter)) {
+          scheduleFinish();
+          return;
+        }
+        const latestNodes = getResponseNodes(adapter);
+        const latestNode = latestNodes[latestNodes.length - 1];
+        const target = getMarkdownContainer(adapter, latestNode);
+        const text = extractPlainText(target);
+        if (!hasNewResponse(latestNodes, text)) {
+          quietTimer = null;
+          return;
+        }
+        if (text !== lastSeenText) {
+          lastSeenText = text;
+          lastChangedAt = Date.now();
+          scheduleFinish();
+          return;
+        }
+        const markdown = domToMarkdown(target) || text;
+        const thoughts = includeThoughts ? extractThoughts(adapter, latestNode) : "";
+        cleanup();
+        resolve({ markdown, text, thoughts: thoughts || undefined });
+      }
+
       function scheduleFinish() {
         if (quietTimer) clearTimeout(quietTimer);
-        quietTimer = setTimeout(() => {
-          if (settled) return;
-          if (isStopButtonVisible(adapter)) {
-            scheduleFinish();
-            return;
-          }
-          const latestNodes = getResponseNodes(adapter);
-          const latestNode = latestNodes[latestNodes.length - 1];
-          const target = getMarkdownContainer(adapter, latestNode);
-          const text = extractPlainText(target);
-          if (!hasNewResponse(latestNodes, text)) {
-            quietTimer = null;
-            return;
-          }
-          if (text !== lastSeenText) {
-            lastSeenText = text;
-            scheduleFinish();
-            return;
-          }
-          const markdown = domToMarkdown(target) || text;
-          cleanup();
-          resolve({ markdown, text });
-        }, quietMs);
+        quietTimer = setTimeout(() => finishIfStable(), quietMs);
       }
 
       function evaluate() {
@@ -550,6 +1021,7 @@
 
         if (currentText !== lastSeenText) {
           lastSeenText = currentText;
+          lastChangedAt = Date.now();
           if (quietTimer) {
             clearTimeout(quietTimer);
             quietTimer = null;
@@ -564,10 +1036,18 @@
           return;
         }
 
+        // If woken by background tick after quietMs has already elapsed, finish immediately
+        if (Date.now() - lastChangedAt >= quietMs) {
+          finishIfStable();
+          return;
+        }
+
         if (!quietTimer) {
           scheduleFinish();
         }
       }
+
+      activeEvaluators.set(requestId, evaluate);
 
       observer.observe(document.body, {
         childList: true,
@@ -603,11 +1083,16 @@
     const quietMs = Number(payload.quietMs) || 1_500;
 
     try {
-      if (payload.newChat) {
+      if (payload.newChat && !payload.conversationId) {
         await maybeStartNewChat(adapter);
       }
 
       const inputEl = await waitForInputElement(adapter, 10_000);
+      const { model: activeModel, thinking: activeThinking } = await selectModelAndThinking(adapter, {
+        model: payload.model,
+        thinking: payload.thinking,
+      });
+
       const initialNodes = getResponseNodes(adapter);
       const initialCount = initialNodes.length;
       const initialLastText =
@@ -616,13 +1101,27 @@
           : "";
 
       setInputPrompt(inputEl, payload.prompt);
+
+      if (payload.confirmBeforeSend) {
+        await waitForManualConfirmation({
+          requestId,
+          siteName: adapter.name,
+          conversationId: adapter.extractConversationId(window.location.href),
+          model: activeModel,
+          thinking: activeThinking,
+          timeoutMs: Math.max(15_000, timeoutMs),
+        });
+      }
+
       await waitAndClickSend(adapter, inputEl, payload.prompt, 5_000);
 
-      const { markdown, text } = await observeLatestResponse(adapter, {
+      const { markdown, text, thoughts } = await observeLatestResponse(adapter, {
+        requestId,
         initialCount,
         initialLastText,
         quietMs,
         timeoutMs,
+        includeThoughts: Boolean(payload.includeThoughts),
       });
 
       chrome.runtime.sendMessage({
@@ -633,7 +1132,11 @@
           site,
           markdown,
           text,
+          thoughts,
           url: window.location.href,
+          conversationId: adapter.extractConversationId(window.location.href),
+          model: activeModel,
+          thinking: activeThinking,
           elapsedMs: Date.now() - startedAt,
         },
       });
@@ -648,6 +1151,37 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "query_poll_tick") {
+      const fn = activeEvaluators.get(message.requestId);
+      if (fn) fn();
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message?.type === "read_conversation") {
+      try {
+        const site = detectSite(message.payload?.site);
+        const adapter = SITE_ADAPTERS[site];
+        const includeThoughts = message.payload?.includeThoughts !== false;
+        const turns = extractConversationTurns(adapter, includeThoughts);
+        sendResponse({
+          ok: true,
+          data: {
+            site,
+            url: window.location.href,
+            title: document.title,
+            conversationId: adapter.extractConversationId(window.location.href),
+            model: readCurrentModel(adapter),
+            thinking: readCurrentThinking(),
+            turns,
+          },
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+      return false;
+    }
+
     if (message?.type !== "execute_query") return false;
     if (!message.payload?.prompt) {
       sendResponse({ accepted: false, error: "Missing prompt" });

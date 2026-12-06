@@ -29,8 +29,12 @@ extension/content.js (注入 gemini.google.com 与 chatgpt.com)
 | `extension/manifest.json` | Chrome MV3 配置，声明 `alarms`、`storage`、`tabs`、`scripting` 及 Gemini / ChatGPT 域名权限 |
 | `extension/background.js` | Service Worker，维持 `127.0.0.1:8085` WebSocket 连接、20s 心跳保活、1 分钟 `chrome.alarms` 兜底唤醒与消息转发 |
 | `extension/content.js` | 注入 Gemini 与 ChatGPT 页面，填写输入框、点击发送、监听停止按钮消失且文本静默 1.5s 后提取 Markdown/纯文本 |
-| `extension/popup.html/.css/.js` | 扩展弹窗，显示连接状态、Gemini / ChatGPT 标签数、修改端口、手动重连及快速切页 |
-| `mcp-server/src/index.ts` | MCP Server 入口，注册 `StdioServerTransport` 与 `query_gemini`、`query_chatgpt`、`get_bridge_status` 工具 |
+| `extension/popup.html/.css/.js` | 扩展弹窗，支持一键启动/停止本地守护服务、随 Chrome 自动启动开关、一键复制 MCP 配置与安装命令 |
+| `native-host/host.mjs` | Chrome Native Messaging 宿主，供扩展直接启停本地守护进程并生成 MCP 配置 |
+| `native-host/install_host.sh` | 一次性安装脚本（macOS / Linux），自动构建服务并向 Chrome 注册 Native Host |
+| `mcp-server/src/daemon.ts` | 常驻 HTTP + WebSocket + Streamable HTTP (`/mcp`) 守护服务，支持多客户端共享 8085 端口 |
+| `mcp-server/src/proxy.ts` | stdio 代理层，检测到常驻守护运行后自动转发，避免端口冲突 |
+| `mcp-server/src/index.ts` | MCP Server 入口，自动复用常驻守护或独立启动 `StdioServerTransport` |
 | `mcp-server/src/bridge.ts` | 同进程 `ws` 本地 WebSocket 服务端，负责指令下发、心跳及超时管理 |
 | `mcp-server/src/protocol.ts` | WebSocket 与 MCP 指令协议类型和默认常量 |
 | `mcp-server/test/bridge.test.ts` | 集成测试（`node --test`） |
@@ -62,6 +66,19 @@ npm test
 3. 点击「加载未打包的扩展程序」，选择 `gemini-mcp-bridge/extension/` 目录
 4. 在 Chrome 中打开 `https://gemini.google.com/app` 和/或 `https://chatgpt.com/` 并确保已登录账号
 
+### 第 2.5 步：启用弹窗「一键启动」（推荐，仅需执行一次）
+
+加载完 Chrome 扩展后，点开插件弹窗，复制底部提示的一键安装命令并在终端运行一次（也可直接执行）：
+
+```bash
+./gemini-mcp-bridge/native-host/install_host.sh <你的扩展ID>
+```
+
+安装完成后，再也不用手动开终端：
+- 在扩展弹窗里直接点击 **Start Server / Stop Server** 一键启停本地服务。
+- 默认开启 **Auto-start local server when Chrome opens**，打开 Chrome 即自动就绪。
+- 点击 **Copy MCP Config** 一键复制客户端配置 JSON，且支持多个 MCP 客户端（Antigravity、Cursor、Claude 等）同时连接，不再争抢 8085 端口。
+
 ### 第 3 步：在 MCP 客户端中配置
 
 将下面的配置添加到你的 MCP 客户端配置文件中（以 Antigravity 为例，全局配置文件路径为 `~/.gemini/config/mcp_config.json`，也可在界面 **Additional Options (...) > MCP Servers** 中管理；请将路径替换为本机的实际路径）：
@@ -76,7 +93,8 @@ npm test
       ],
       "env": {
         "GEMINI_BRIDGE_HOST": "127.0.0.1",
-        "GEMINI_BRIDGE_PORT": "8085"
+        "GEMINI_BRIDGE_PORT": "8085",
+        "GEMINI_BRIDGE_TOKEN": "optional-shared-secret"
       }
     }
   }
@@ -122,7 +140,7 @@ node /path/to/YKPlugNova/gemini-mcp-bridge/mcp-server/dist/src/index.js
 点击 Chrome 工具栏中的 **Gemini & ChatGPT MCP Bridge** 图标打开弹窗：
 
 - **右上角状态标签**：`Connected`（已连接 MCP Server）或 `Disconnected`（未连接）
-- **Local WebSocket URL + Save**：修改本地 WebSocket 地址（默认 `ws://127.0.0.1:8085`），保存后会立即尝试重连并提示结果
+- **Local WebSocket URL & Auth Token + Save**：修改本地 WebSocket 地址（默认 `ws://127.0.0.1:8085`）与可选的共享认证令牌（需与 `GEMINI_BRIDGE_TOKEN` 一致，启用后做双向握手校验并拒绝非扩展来源连接），保存后会立即尝试重连并提示结果
 - **Open Gemini tabs / Open ChatGPT tabs**：当前浏览器中已打开的 Gemini 与 ChatGPT 标签页数量
 - **Pending requests**：正在等待生成回复的请求数
 - **Last heartbeat**：最近一次 WebSocket 心跳响应时间
@@ -137,21 +155,37 @@ node /path/to/YKPlugNova/gemini-mcp-bridge/mcp-server/dist/src/index.js
 
 ### 1. `query_gemini` / `query_chatgpt`
 
-分别向 Gemini 或 ChatGPT 标签页发送提示词并激活该标签页等待生成完成。若浏览器中尚未打开对应页面，扩展会自动打开 `https://gemini.google.com/app` 或 `https://chatgpt.com/`。
+分别向 Gemini 或 ChatGPT 标签页发送提示词并等待生成完成。默认在后台运行不抢焦点，由 Service Worker 定时驱动防节流检测；若指定 `conversation_id` 且尚未打开，会自动打开对应历史会话。
 
 参数：
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `prompt` | `string` | 是 | - | 发送给网页端模型的提示词 |
-| `new_chat` | `boolean` | 否 | `false` | 是否先点击「New chat」开启新对话再发送 |
+| `conversation_id` | `string` | 否 | - | 精准定位或直接打开的会话 ID（`cid`） |
+| `tab_id` | `number` | 否 | - | 精准定位的 Chrome 标签页 ID |
+| `new_chat` | `boolean` | 否 | `false` | 是否先开启新对话再发送 |
+| `model` | `string` | 否 | - | 发送前切换并二次校验的目标模型或模式名称 |
+| `thinking` | `string` | 否 | - | 发送前切换并二次校验的思考深度或推理强度（如 `low`/`medium`/`high`/`max`） |
+| `focus_tab` | `boolean` | 否 | `false` | 是否将目标标签页切到前台 |
+| `confirm_before_send` | `boolean` | 否 | `false` | 填完提示词并切好模型后，在页面右下角挂悬浮确认按钮，等待人工点击后再发送 |
+| `include_thoughts` | `boolean` | 否 | `false` | 是否提取并附带模型的思考过程/推理摘要 |
+| `return_metadata` | `boolean` | 否 | `false` | 是否返回包含 `conversationId`、`tabId`、`model`、`thinking`、`thoughts` 的结构化 JSON |
 | `timeout_ms` | `number` | 否 | `120000` | 最长等待生成超时时间（毫秒，范围 `1000`–`600000`） |
 | `quiet_ms` | `number` | 否 | `1500` | 停止按钮消失后，回复文本保持静默不变的判定阈值（毫秒，范围 `300`–`30000`） |
 | `format` | `"markdown" \| "text"` | 否 | `"markdown"` | 返回 Markdown 格式或纯文本 |
 
-### 2. `get_bridge_status`
+### 2. `read_conversation`
 
-检查本地 WebSocket 桥接状态、扩展是否已连接，以及当前打开的所有 Gemini 和 ChatGPT 标签页列表（`id`、`url`、`title`、`active`）。无必填参数。
+读取指定 Gemini 或 ChatGPT 会话的全量多轮对话历史（用户提问、模型回复与可选思考过程），以及当前选中的模型与思考档位。支持按 `conversation_id` 或 `tab_id` 定位。
+
+### 3. `list_conversations`
+
+列出当前浏览器中已打开的 Gemini 和 ChatGPT 标签页，包含 `id`、`url`、`title`、`active` 及解析出的 `conversationId`。
+
+### 4. `get_bridge_status`
+
+检查本地 WebSocket 桥接状态、认证开关状态、扩展是否已连接，以及当前打开的所有 Gemini 和 ChatGPT 标签页列表。无必填参数。
 
 ---
 

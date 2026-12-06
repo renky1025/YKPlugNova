@@ -10,16 +10,29 @@
   <main class="container">
     <header class="header">
       <h1>Browser MCP Bridge</h1>
-      <span id="status-badge" class="badge badge-offline">Disconnected</span>
+      <span id="status-badge" class="badge badge-standby">Checking...</span>
     </header>
 
     <section class="card">
-      <label class="label" for="ws-url">Local WebSocket URL</label>
+      <p id="status-detail" class="status-text">Checking local bridge status...</p>
       <div class="row">
-        <input id="ws-url" type="text" placeholder="ws://127.0.0.1:8085" />
-        <button id="save-btn" type="button">Save</button>
+        <button id="toggle-server-btn" type="button" class="primary flex-1">Start Server</button>
+        <button id="copy-config-btn" type="button">Copy MCP Config</button>
       </div>
-      <p id="status-detail" class="muted">Checking status...</p>
+      <label id="autostart-row" class="toggle-row hidden">
+        <input id="autostart-checkbox" type="checkbox" checked />
+        <span>Auto-start local server when Chrome opens</span>
+      </label>
+    </section>
+
+    <section id="setup-card" class="card setup-card hidden">
+      <div class="setup-title">Enable 1-Click Start (One-Time Setup)</div>
+      <p class="muted">Run this once in Terminal so Chrome can start and stop the local MCP server automatically:</p>
+      <div class="code-box" id="install-cmd-text">./install_host.sh</div>
+      <div class="row">
+        <button id="copy-install-btn" type="button" class="primary flex-1">Copy Install Command</button>
+        <button id="reconnect-btn" type="button">Reconnect</button>
+      </div>
     </section>
 
     <section class="card">
@@ -35,17 +48,32 @@
         <span>Pending requests</span>
         <strong id="pending-count">0</strong>
       </div>
-      <div class="meta-row">
-        <span>Last heartbeat</span>
-        <strong id="last-pong">-</strong>
+      <div class="actions">
+        <button id="open-gemini-btn" type="button">Open Gemini</button>
+        <button id="open-chatgpt-btn" type="button">Open ChatGPT</button>
       </div>
     </section>
 
-    <div class="actions">
-      <button id="reconnect-btn" type="button" class="primary">Reconnect</button>
-      <button id="open-gemini-btn" type="button">Open Gemini</button>
-      <button id="open-chatgpt-btn" type="button">Open ChatGPT</button>
-    </div>
+    <details class="card advanced-card">
+      <summary class="advanced-summary">Advanced Settings</summary>
+      <div class="advanced-body">
+        <label class="label" for="ws-url">Local WebSocket URL</label>
+        <input id="ws-url" type="text" placeholder="ws://127.0.0.1:8085" />
+        <label class="label" for="auth-token">Auth Token (optional)</label>
+        <div class="row">
+          <input id="auth-token" type="password" placeholder="Leave empty if auth disabled" autocomplete="off" />
+          <button id="save-btn" type="button">Save</button>
+        </div>
+        <div class="meta-row">
+          <span>Extension ID</span>
+          <strong id="extension-id" class="mono">-</strong>
+        </div>
+        <div class="meta-row">
+          <span>Last heartbeat</span>
+          <strong id="last-pong">-</strong>
+        </div>
+      </div>
+    </details>
 
     <p id="action-feedback" class="feedback" aria-live="polite"></p>
   </main>

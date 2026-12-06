@@ -1,6 +1,6 @@
 {
   "name": "gemini-mcp-bridge-server",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "description": "Local MCP stdio + WebSocket bridge server for Gemini Chrome Extension",
   "type": "module",
   "main": "dist/src/index.js",

@@ -1,0 +1,9 @@
+{
+  "name": "com.ykplugnova.gemini_mcp_bridge",
+  "description": "Local daemon launcher for Gemini & ChatGPT MCP Bridge Chrome extension",
+  "path": "__HOST_PATH__",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://__EXTENSION_ID__/"
+  ]
+}
