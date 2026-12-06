@@ -71,6 +71,19 @@ One-click daily check-in on the Glados console: click the Cloudflare Turnstile c
 
 ---
 
+## 5. Gemini & ChatGPT MCP Bridge
+`gemini-mcp-bridge/`
+
+Bridge a local Node.js / TypeScript MCP stdio server to `https://gemini.google.com/` and `https://chatgpt.com/` through a Chrome Manifest V3 extension over WebSocket (`ws://127.0.0.1:8085`).
+
+- MCP `stdio` server built with `@modelcontextprotocol/sdk` and `ws` (`query_gemini`, `query_chatgpt`, `get_bridge_status`)
+- MV3 Service Worker (`background.js`) with heartbeat pings and `chrome.alarms` keepalive
+- Content script (`content.js`) automating prompt input, Send click, `MutationObserver` completion detection (Stop button gone + 1.5s text silence), and Markdown extraction on both Gemini and ChatGPT
+
+[Details →](gemini-mcp-bridge/README.md)
+
+---
+
 ## General Installation
 
 All extensions are loaded via Chrome developer mode:

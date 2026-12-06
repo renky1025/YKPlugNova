@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemini &amp; ChatGPT MCP Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <h1>Browser MCP Bridge</h1>
+      <span id="status-badge" class="badge badge-offline">Disconnected</span>
+    </header>
+
+    <section class="card">
+      <label class="label" for="ws-url">Local WebSocket URL</label>
+      <div class="row">
+        <input id="ws-url" type="text" placeholder="ws://127.0.0.1:8085" />
+        <button id="save-btn" type="button">Save</button>
+      </div>
+      <p id="status-detail" class="muted">Checking status...</p>
+    </section>
+
+    <section class="card">
+      <div class="meta-row">
+        <span>Open Gemini tabs</span>
+        <strong id="gemini-tab-count">0</strong>
+      </div>
+      <div class="meta-row">
+        <span>Open ChatGPT tabs</span>
+        <strong id="chatgpt-tab-count">0</strong>
+      </div>
+      <div class="meta-row">
+        <span>Pending requests</span>
+        <strong id="pending-count">0</strong>
+      </div>
+      <div class="meta-row">
+        <span>Last heartbeat</span>
+        <strong id="last-pong">-</strong>
+      </div>
+    </section>
+
+    <div class="actions">
+      <button id="reconnect-btn" type="button" class="primary">Reconnect</button>
+      <button id="open-gemini-btn" type="button">Open Gemini</button>
+      <button id="open-chatgpt-btn" type="button">Open ChatGPT</button>
+    </div>
+
+    <p id="action-feedback" class="feedback" aria-live="polite"></p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>
