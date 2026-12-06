@@ -72,6 +72,7 @@ One-click daily check-in on the Glados console: click the Cloudflare Turnstile c
 ---
 
 ## 5. Gemini & ChatGPT MCP Bridge
+![Gemini & ChatGPT MCP Bridge](/assets/gemini-mcp-bridge.png)
 `gemini-mcp-bridge/`
 
 Bridge a local Node.js / TypeScript MCP stdio server to `https://gemini.google.com/` and `https://chatgpt.com/` through a Chrome Manifest V3 extension over WebSocket (`ws://127.0.0.1:8085`).

@@ -2,6 +2,8 @@
 
 通过本地 WebSocket 桥接 Chrome Manifest V3 扩展与 Node.js / TypeScript MCP Server，让支持 MCP（`stdio`）的客户端直接向已登录的 `https://gemini.google.com/` 与 `https://chatgpt.com/` 网页端发送提示词并获取完整回复。
 
+![Popup](/assets/gemini-mcp-bridge.png)
+
 ## 整体架构
 
 ```text
