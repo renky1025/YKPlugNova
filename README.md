@@ -18,16 +18,18 @@ Extract tweets and generate bilingual (Chinese/English) replies with one click v
 
 ---
 
-## 2. DownloadApp — Video Downloader
-![One-click video download](/assets/autodownload.png)
+## 2. DownloadApp — Video & Image Downloader
+![One-click video and image download](/assets/autodownload.png)
 `x-youtube-video-download/`
 
-Detect video resources (HLS / MP4 / DASH) on a page and download, decrypt, and mux them through a local Python service.
+Detect main-content videos (HLS / MP4 / DASH) and images while filtering out sidebars, ads, and recommendation feeds, then download them through a local Python service.
 
-- M3U8 multi-threaded segmented download + AES-128 decryption
-- YouTube / Twitter / Bilibili direct download (yt-dlp)
+- Main-content scoping & ad/sidebar exclusion for both videos and images
+- Compact Videos / Images tabs with thumbnails, names, dimensions, duration, and timestamps
+- M3U8 multi-threaded segmented download + AES-128 decryption + ffmpeg muxing
+- YouTube / Twitter(X) / Bilibili video direct download (yt-dlp) with YouTube quality selection
+- High-res image download with magic-byte format detection, proxy toggle, and 403 no-Referer retry
 - Real-time progress and logs, cancellation supported
-- Requires Native Messaging Host installation
 
 [Details →](x-youtube-video-download/README.md)
 
@@ -82,6 +84,19 @@ Bridge a local Node.js / TypeScript MCP stdio server to `https://gemini.google.c
 - Content script (`content.js`) automating prompt input, Send click, `MutationObserver` completion detection (Stop button gone + 1.5s text silence), and Markdown extraction on both Gemini and ChatGPT
 
 [Details →](gemini-mcp-bridge/README.md)
+
+---
+
+## 6. Quark Share Explorer
+`quark-share-explorer/`
+
+Chrome Manifest V3 Side Panel extension for indexing authorized Quark share folders (`https://pan.quark.cn/s/*`), searching across subdirectories, exporting JSON/CSV inventories, and handing off single or batch downloads.
+
+- Serial read-only directory walker with completion evidence
+- Cross-subdirectory search and JSON/CSV inventory export
+- Official UI download handoff plus optional opt-in direct batch download
+
+[Details →](quark-share-explorer/README.md)
 
 ---
 

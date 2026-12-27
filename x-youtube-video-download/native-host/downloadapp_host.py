@@ -15,6 +15,7 @@ import os
 import struct
 import sys
 import threading
+import time
 
 
 def _check_python_version() -> str | None:
@@ -39,15 +40,18 @@ if _NATIVE_HOST_DIR not in sys.path:
 _core_import_error: str | None = _PYTHON_VERSION_ERROR
 try:
     if _PYTHON_VERSION_ERROR is None:
-        from core.direct_downloader import DirectDownloader, _ffmpeg_cmd
+        from core.direct_downloader import DirectDownloader, _ffmpeg_cmd, list_direct_formats
         from core.downloader import HlsDownloader
+        from core.image_downloader import ImageDownloader
         from core.merge import build_mux_command, run_command
         from core.models import ProbeCandidate
         from core.probe import probe_page
 except Exception as _exc:
     _core_import_error = str(_exc)
     DirectDownloader = None  # type: ignore[misc,assignment]
+    list_direct_formats = None  # type: ignore[misc,assignment]
     HlsDownloader = None  # type: ignore[misc,assignment]
+    ImageDownloader = None  # type: ignore[misc,assignment]
     build_mux_command = None  # type: ignore[misc,assignment]
     run_command = None  # type: ignore[misc,assignment]
     _ffmpeg_cmd = None  # type: ignore[misc,assignment]
@@ -85,25 +89,51 @@ def _is_valid_http_url(url: str) -> bool:
         return False
 
 
+
+def _host_matches(host: str, domains: tuple[str, ...]) -> bool:
+    return any(host == domain or host.endswith("." + domain) for domain in domains)
+
+
+def _is_direct_platform_page(url: str) -> bool:
+    """YouTube / X / Bilibili should use page URL + yt-dlp, not sniffed CDN fragments."""
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+        return _host_matches(
+            host,
+            (
+                "youtube.com",
+                "youtu.be",
+                "x.com",
+                "twitter.com",
+                "bilibili.com",
+                "b23.tv",
+            ),
+        )
+    except Exception:
+        return False
+
 class Host:
     def __init__(self) -> None:
-        self._cancel_event = threading.Event()
         self._send_lock = threading.Lock()
-        self._download_thread: threading.Thread | None = None
+        # 串行化：同一时刻只跑一个下载任务，避免两个任务共用进度条/取消信号。
+        self._active_task_id: str | None = None
+        self._active_thread: threading.Thread | None = None
+        self._active_cancel: threading.Event | None = None
 
     def _safe_send(self, msg: dict) -> None:
         with self._send_lock:
             send_message(msg)
 
-    def _reset_cancel(self) -> None:
-        self._cancel_event.clear()
-
     def _set_cancel(self) -> None:
-        self._cancel_event.set()
+        # 只取消当前活动任务（每个任务有独立的 cancel_event）。
+        if self._active_cancel is not None:
+            self._active_cancel.set()
 
-    def _progress_callback(self, stage: str, current: int, total: int, message: str = "") -> None:
+    def _progress_callback(self, task_id: str, stage: str, current: int, total: int, message: str = "") -> None:
         self._safe_send({
             "type": "progress",
+            "task_id": task_id,
             "stage": stage,
             "current": current,
             "total": total,
@@ -126,51 +156,27 @@ class Host:
             return artifacts
 
         final_path = Path(final_path_str)
-
-        # 如果 final_path 已存在且大小合理（>100KB），认为已就绪
-        if final_path.exists() and final_path.stat().st_size > 1024 * 100:
-            return artifacts
-
         output_dir_path = Path(output_dir)
         merged_path = output_dir_path / f"{output_name}.mp4"
 
-        # 方案一：artifacts 中已包含 video_path 和 audio_path（HlsDownloader 返回）
-        video_path_str = artifacts.get("video_path")
-        audio_path_str = artifacts.get("audio_path")
-        if video_path_str and audio_path_str:
-            vp = Path(video_path_str)
-            ap = Path(audio_path_str)
-            if vp.exists() and ap.exists() and vp != ap:
-                self._progress_callback("merge", 0, 100, f"合并: {vp.name} + {ap.name}")
-                try:
-                    ffmpeg = _ffmpeg_cmd() if _ffmpeg_cmd else "ffmpeg"
-                    run_command(build_mux_command(vp, ap, merged_path, ffmpeg_bin=ffmpeg))
-                    return {
-                        "final_path": str(merged_path),
-                        "video_path": str(vp),
-                        "audio_path": str(ap),
-                    }
-                except Exception:
-                    pass
+        # final_path 已是合并产物（与合并目标同名且存在、大小合理）→ 视为完成，避免重复合并。
+        if final_path.resolve() == merged_path.resolve() and final_path.exists() and final_path.stat().st_size > 1024 * 100:
+            return artifacts
 
-        # 方案二：扫描 output_dir 下 output_name* 的 mp4/m4a 文件
-        # yt-dlp 合并失败后的产物: name.f30080.mp4 + name.f30280.m4a
-        mp4_files = sorted(output_dir_path.glob(f"{output_name}*.mp4"))
+        ffmpeg = _ffmpeg_cmd() if _ffmpeg_cmd else "ffmpeg"
+
+        # 方案二优先：扫描分离的视频(.mp4/.m4s) + 音频(.m4a)，显式合并。
+        # 覆盖 yt-dlp 未合并的情况（native host 无 ffmpeg PATH、或合并失败只留下分离文件）。
+        mp4_files = sorted(output_dir_path.glob(f"{output_name}*.mp4")) + sorted(output_dir_path.glob(f"{output_name}*.m4s"))
         m4a_files = sorted(output_dir_path.glob(f"{output_name}*.m4a"))
-
-        # 排除 final_path 自身
-        if final_path.exists():
-            mp4_files = [f for f in mp4_files if f.resolve() != final_path.resolve()]
-        # 排除合并目标本身
-        if merged_path.exists():
-            mp4_files = [f for f in mp4_files if f.resolve() != merged_path.resolve()]
+        mp4_files = [f for f in mp4_files if f.resolve() != merged_path.resolve()]
+        m4a_files = [f for f in m4a_files if f.resolve() != merged_path.resolve()]
 
         if mp4_files and m4a_files:
             best_video = max(mp4_files, key=lambda f: f.stat().st_size)
             best_audio = max(m4a_files, key=lambda f: f.stat().st_size)
             self._progress_callback("merge", 0, 100, f"合并: {best_video.name} + {best_audio.name}")
             try:
-                ffmpeg = _ffmpeg_cmd() if _ffmpeg_cmd else "ffmpeg"
                 run_command(build_mux_command(best_video, best_audio, merged_path, ffmpeg_bin=ffmpeg))
                 return {
                     "final_path": str(merged_path),
@@ -180,6 +186,25 @@ class Host:
             except Exception:
                 pass
 
+        # 方案一：artifacts 中已显式给出 video_path + audio_path（HlsDownloader/DASH 返回）。
+        video_path_str = artifacts.get("video_path")
+        audio_path_str = artifacts.get("audio_path")
+        if video_path_str and audio_path_str:
+            vp = Path(video_path_str)
+            ap = Path(audio_path_str)
+            if vp.exists() and ap.exists() and vp != ap:
+                self._progress_callback("merge", 0, 100, f"合并: {vp.name} + {ap.name}")
+                try:
+                    run_command(build_mux_command(vp, ap, merged_path, ffmpeg_bin=ffmpeg))
+                    return {
+                        "final_path": str(merged_path),
+                        "video_path": str(vp),
+                        "audio_path": str(ap),
+                    }
+                except Exception:
+                    pass
+
+        # 兜底：无任何可合并的分离轨道，原样返回（可能是单轨视频或直链 mp4）。
         return artifacts
 
     def _handle_probe(self, msg: dict) -> dict:
@@ -223,7 +248,36 @@ class Host:
             "logs": result.logs,
         }
 
-    def _do_download(self, msg: dict) -> dict:
+    def _handle_list_formats(self, msg: dict) -> dict:
+        if _core_import_error:
+            return {"type": "error", "message": f"核心模块加载失败: {_core_import_error}"}
+        if list_direct_formats is None:
+            return {"type": "error", "message": "DirectDownloader 模块不可用"}
+
+        page_url = msg.get("page_url") or (msg.get("request") or {}).get("page_url") or ""
+        if not _is_valid_http_url(page_url):
+            return {"type": "error", "message": f"页面地址无效: {str(page_url)[:100]}"}
+
+        req = msg.get("request") or {}
+        headers = msg.get("headers") or req.get("headers") or {}
+        use_proxy = msg.get("use_proxy", req.get("use_proxy", True))
+        try:
+            info = list_direct_formats(page_url, headers=headers, use_proxy=bool(use_proxy))
+        except Exception as exc:
+            return {"type": "error", "message": f"获取清晰度失败: {exc}"}
+
+        return {
+            "type": "result",
+            "cmd": "list_formats",
+            "page_url": page_url,
+            "title": info.get("title") or "",
+            "id": info.get("id") or "",
+            "qualities": info.get("qualities") or [],
+            "best_height": info.get("best_height") or 0,
+        }
+
+
+    def _do_download(self, msg: dict, task_id: str, cancel_event: threading.Event) -> dict:
         if _core_import_error:
             return {"type": "error", "message": f"核心模块加载失败: {_core_import_error}"}
 
@@ -259,16 +313,49 @@ class Host:
 
         use_proxy = req.get("use_proxy", True)
 
-        self._reset_cancel()
+        # 把 task_id 注入进度回调，使前端能区分不同任务的进度。
+        def progress_callback(stage: str, current: int, total: int, message: str = "") -> None:
+            self._progress_callback(task_id, stage, current, total, message)
 
-        if candidate.kind == "direct_download":
-            downloader = DirectDownloader(headers=headers)
+        # Images always use ImageDownloader even on YouTube/X/Bilibili pages.
+        if candidate.kind == "image":
+            if ImageDownloader is None:
+                return {"type": "error", "message": "ImageDownloader 模块不可用"}
+            downloader = ImageDownloader(headers=headers, use_proxy=use_proxy)
             artifacts = downloader.download(
-                req.get("page_url", candidate.url),
+                candidate.url,
                 output_dir,
                 output_name,
-                progress_callback=self._progress_callback,
-                cancel_event=self._cancel_event,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
+            return {
+                "type": "result",
+                "cmd": "download",
+                "artifacts": {
+                    "final_path": str(artifacts.final_path),
+                    "video_path": None,
+                    "audio_path": None,
+                },
+            }
+
+        # Prefer DirectDownloader for YouTube/X/Bilibili even if the candidate is a sniffed CDN URL.
+        force_direct = candidate.kind == "direct_download" or _is_direct_platform_page(page_url)
+        if force_direct:
+            format_height = req.get("format_height") or req.get("quality_height")
+            try:
+                format_height = int(format_height) if format_height not in (None, "") else None
+            except (TypeError, ValueError):
+                format_height = None
+
+            downloader = DirectDownloader(headers=headers, use_proxy=use_proxy)
+            artifacts = downloader.download(
+                page_url or candidate.url,
+                output_dir,
+                output_name,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+                format_height=format_height,
             )
         else:
             downloader = HlsDownloader(headers=headers, use_proxy=use_proxy)
@@ -276,8 +363,8 @@ class Host:
                 candidate,
                 output_dir,
                 output_name,
-                progress_callback=self._progress_callback,
-                cancel_event=self._cancel_event,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
                 cleanup=True,
             )
 
@@ -297,16 +384,37 @@ class Host:
         }
 
     def _handle_download(self, msg: dict) -> None:
-        """Run download in a background thread so the host can still read messages (e.g. cancel)."""
-        def target():
+        """Run download in a background thread so the host can still read messages (e.g. cancel).
+
+        串行化：若已有任务在跑，直接拒绝新任务，避免两个任务共用进度条与取消信号。
+        """
+        if self._active_task_id is not None and self._active_thread is not None and self._active_thread.is_alive():
+            self._safe_send({
+                "type": "error",
+                "task_id": msg.get("task_id"),
+                "message": "已有下载任务正在进行，请等待当前任务完成后再发起新的下载。",
+            })
+            return
+
+        task_id = msg.get("task_id") or f"{int(time.time()*1000)}-{os.getpid()}"
+        cancel_event = threading.Event()
+
+        def target() -> None:
             try:
-                result = self._do_download(msg)
+                result = self._do_download(msg, task_id, cancel_event)
+                result["task_id"] = task_id
                 self._safe_send(result)
             except Exception as exc:
-                self._safe_send({"type": "error", "message": str(exc)})
+                self._safe_send({"type": "error", "task_id": task_id, "message": str(exc)})
+            finally:
+                self._active_task_id = None
+                self._active_thread = None
+                self._active_cancel = None
 
-        self._download_thread = threading.Thread(target=target, daemon=True)
-        self._download_thread.start()
+        self._active_task_id = task_id
+        self._active_cancel = cancel_event
+        self._active_thread = threading.Thread(target=target, daemon=True)
+        self._active_thread.start()
 
     def run(self) -> None:
         while True:
@@ -319,11 +427,19 @@ class Host:
                 if cmd == "probe":
                     result = self._handle_probe(msg)
                     self._safe_send(result)
+                elif cmd == "list_formats":
+                    result = self._handle_list_formats(msg)
+                    self._safe_send(result)
                 elif cmd == "download":
                     self._handle_download(msg)
                 elif cmd == "cancel":
                     self._set_cancel()
-                    self._safe_send({"type": "result", "cmd": "cancel", "success": True})
+                    self._safe_send({
+                        "type": "result",
+                        "cmd": "cancel",
+                        "task_id": self._active_task_id,
+                        "success": True,
+                    })
                 else:
                     self._safe_send({"type": "error", "message": f"未知命令: {cmd}"})
             except Exception as exc:

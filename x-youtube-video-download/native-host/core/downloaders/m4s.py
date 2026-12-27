@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -11,7 +10,7 @@ from urllib.parse import urljoin
 import requests
 
 from core.direct_downloader import _ffmpeg_cmd
-from core.merge import build_concat_command
+from core.merge import build_concat_command, run_command, validate_concat_segments
 from core.models import DashRepresentation, M4SSegment
 
 
@@ -111,9 +110,11 @@ class M4SDownloader:
                         progress_callback(output_name, completed, total, str(file_path.name))
 
             segment_files.sort()
+            segment_files = validate_concat_segments(segment_files)
 
             # Merge M4S files using ffmpeg concat
-            ext = ".m4a" if "audio" in rep.mime_type else ".mp4"
+            is_audio = "audio" in (rep.mime_type or "") or "audio" in output_name
+            ext = ".m4a" if is_audio else ".mp4"
             output_path = output_dir / f"{output_name}{ext}"
 
             # Create concat list file
@@ -123,9 +124,13 @@ class M4SDownloader:
                     f.write(f"file '{seg_file.absolute()}'\n")
 
             # Run ffmpeg concat
-            cmd = build_concat_command(list_file, output_path, ffmpeg_bin=self.ffmpeg_bin)
-            subprocess.run(cmd, check=True, capture_output=True)
-
+            cmd = build_concat_command(
+                list_file,
+                output_path,
+                ffmpeg_bin=self.ffmpeg_bin,
+                apply_audio_bsf=is_audio,
+            )
+            run_command(cmd)
             # Cleanup temporary files
             shutil.rmtree(track_dir, ignore_errors=True)
             list_file.unlink(missing_ok=True)

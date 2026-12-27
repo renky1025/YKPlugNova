@@ -2,55 +2,93 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="popup/base.css">
+  <link rel="stylesheet" href="popup/components.css">
 </head>
 <body>
   <div id="app">
-    <header>
-      <h1>DownloadApp</h1>
-      <span id="status">就绪</span>
-    </header>
-
-    <div id="detected-section">
-      <div class="section-title">页面探测</div>
-      <div id="detected-hint">点击探测按钮扫描当前页面</div>
-      <button id="probe-btn" class="btn-primary">探测视频</button>
-      <button id="direct-download-btn" class="btn-primary hidden">直接下载</button>
-    </div>
-
-    <div id="candidates-section" class="hidden">
-      <div class="section-title">候选列表 <span id="candidate-count"></span></div>
-      <div id="candidate-list"></div>
-      <div id="preview-section" class="hidden">
-        <div class="preview-header">
-          <span id="preview-title">预览</span>
-          <button id="preview-close-btn" class="btn-small">关闭</button>
+    <header class="site-header">
+      <div class="site-identity">
+        <img id="site-favicon" class="site-favicon" alt="" hidden>
+        <div class="site-favicon-fallback" id="site-favicon-fallback">⬇</div>
+        <div class="site-text">
+          <div id="site-host" class="site-host">DownloadApp</div>
+          <div id="site-summary" class="site-summary">准备扫描当前页面</div>
         </div>
-        <video id="preview-video" controls playsinline preload="none"></video>
       </div>
-      <div id="candidate-actions">
-        <button id="download-btn" class="btn-primary">下载选中</button>
-        <button id="cancel-btn" class="btn-secondary hidden">取消</button>
-        <label id="proxy-toggle-label" class="proxy-toggle">
+      <div class="header-actions">
+        <button id="refresh-btn" class="icon-btn" title="刷新探测" aria-label="刷新探测">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+        <label class="proxy-chip" title="下载时是否走本地代理">
           <input type="checkbox" id="proxy-toggle" checked>
           <span>代理</span>
         </label>
+        <span id="status" class="status-pill">就绪</span>
+      </div>
+    </header>
+
+    <div id="empty-state" class="empty-state">
+      <div class="empty-icon">🎬</div>
+      <div class="empty-title">尚未发现媒体</div>
+      <div id="empty-hint" class="empty-hint">点击右上角刷新，扫描当前页面的正文视频和图片资源</div>
+      <button id="probe-btn" class="btn-primary">扫描媒体</button>
+      <button id="direct-download-btn" class="btn-secondary hidden">直接下载当前页</button>
+    </div>
+
+    <div id="media-workspace" class="hidden">
+      <div class="type-tabs" role="tablist">
+        <button id="tab-videos" class="type-tab active" role="tab" aria-selected="true" data-tab="videos">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          Videos
+          <span id="video-count-badge" class="count-badge">0</span>
+        </button>
+        <button id="tab-images" class="type-tab" role="tab" aria-selected="false" data-tab="images">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+          Images
+          <span id="image-count-badge" class="count-badge">0</span>
+        </button>
+      </div>
+
+      <div class="filter-row">
+        <div class="filter-chips">
+          <button id="filter-primary" class="filter-chip active" data-filter="primary">主要 <span id="primary-count">0</span></button>
+          <button id="filter-all" class="filter-chip" data-filter="all">全部 <span id="all-count">0</span></button>
+        </div>
+        <label class="select-all">
+          <input type="checkbox" id="select-all">
+          <span>全选</span>
+        </label>
+      </div>
+
+      <div id="media-list" class="media-list"></div>
+
+      <div id="images-empty" class="panel-empty hidden">当前页面暂未采集到图片资源</div>
+
+      <div class="footer-actions">
+        <button id="download-all-btn" class="btn-download-all" disabled>全部下载 (0)</button>
       </div>
     </div>
 
-    <div id="progress-section" class="hidden">
-      <div class="section-title">下载进度</div>
-      <div id="progress-message">准备下载...</div>
+    <div id="progress-section" class="progress-section hidden">
+      <div class="progress-header">
+        <span id="progress-message">准备下载...</span>
+        <button id="cancel-btn" class="btn-text hidden">取消</button>
+      </div>
       <div class="progress-bar-container">
         <div id="progress-bar" style="width: 0%"></div>
       </div>
     </div>
 
-    <div id="logs-section">
-      <div class="section-title">日志</div>
+    <details id="logs-section" class="logs-section">
+      <summary>日志</summary>
       <div id="logs"></div>
-    </div>
+    </details>
   </div>
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

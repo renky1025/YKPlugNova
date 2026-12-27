@@ -8,6 +8,9 @@ from pathlib import Path
 import requests
 from Crypto.Cipher import AES
 
+import os
+from urllib.parse import urlparse
+
 from core.hls import (
     choose_best_variant,
     choose_default_audio_track,
@@ -16,9 +19,169 @@ from core.hls import (
     parse_media_playlist,
 )
 from core.direct_downloader import _ffmpeg_cmd
-from core.merge import build_concat_command, build_mux_command, run_command, write_concat_list
-from core.models import DashRepresentation, DownloadArtifacts, DownloadPlan, MediaPlaylist, ProbeCandidate
+from core.merge import build_concat_command, build_mux_command, run_command, validate_concat_segments, write_concat_list
+from core.models import DashRepresentation, DownloadArtifacts, DownloadPlan, MediaPlaylist, ProbeCandidate, Segment
 from core.downloaders.m4s import M4SDownloader
+
+
+def _is_m3u8_response(content_type: str, text: str) -> bool:
+    """判断响应是否为 HLS 播放列表。
+
+    有些 CDN 直链（mp4/flv 等，URL 无扩展名）返回的不是 m3u8 文本，
+    此时应把 URL 本身当作唯一分片直接下载，而不是当作播放列表解析。
+    """
+    ct = (content_type or "").lower()
+    if "mpegurl" in ct:
+        return True
+    return text.lstrip().startswith("#EXTM3U")
+
+
+# 分片真实类型必须按「内容」识别，不能按扩展名：CDN 常把视频伪装成 .png/.jpg，
+# 扩展名是 .png 时字节可能仍是 fMP4/TS 等真视频；反之扩展名是 .ts 也可能是图片。
+# 还有一类「图片诱饵头 + 真实 TS/fMP4」：前缀是 1x1 PNG/JPEG，后面才是视频载荷。
+def _looks_like_html_error(data: bytes) -> bool:
+    """检测下载到的「分片」其实是 HTTP 错误页（如 403 Referer ACL 返回的 HTML）。"""
+    head = data[:512].lstrip().lower()
+    return (
+        head.startswith(b"<!doctype")
+        or head.startswith(b"<?xml")
+        or head.startswith(b"<html")
+        or b"<title>" in head
+    )
+
+
+def _looks_like_image_header(data: bytes) -> bool:
+    """按文件头 magic 判断字节是否以图片开头（不依赖扩展名）。"""
+    if not data:
+        return False
+    return (
+        data.startswith(b"\x89PNG")            # PNG
+        or data[:3] == b"\xff\xd8\xff"          # JPEG
+        or data.startswith(b"GIF87a")
+        or data.startswith(b"GIF89a")          # GIF
+        or data.startswith(b"RIFF")            # WEBP (RIFF....WEBP) / 偶见 BMP 容器
+        or data.startswith(b"BM")              # BMP
+    )
+
+
+def _looks_like_image(data: bytes) -> bool:
+    """兼容旧调用名：是否以图片 magic 开头。"""
+    return _looks_like_image_header(data)
+
+
+def _is_mpeg_ts(data: bytes, *, packets: int = 4) -> bool:
+    """MPEG-TS sync: 0x47 every 188 bytes."""
+    need = 188 * packets
+    if len(data) < need:
+        return False
+    return all(data[i] == 0x47 for i in range(0, need, 188))
+
+
+def _is_media_payload(data: bytes) -> bool:
+    """True if bytes look like a media container/stream payload."""
+    if not data:
+        return False
+    if (
+        (len(data) >= 8 and data[4:8] == b"ftyp")   # MP4/fMP4 box
+        or data[:4] == b"ftyp"
+        or data[:3] == b"ID3"
+        or data[:4] in (b"OggS", b"\x1aE\xdf\xa3")
+        or data[:3] == b"FLV"
+        or data[:4] == b"fLaC"
+        or b"moof" in data[:64]
+        or b"mdat" in data[:64]
+        or _is_mpeg_ts(data)
+        or data[:1] == b"G"  # single-packet / short TS fragment
+    ):
+        return True
+    return False
+
+
+def _strip_image_decoy_prefix(data: bytes) -> bytes | None:
+    """If data starts with a tiny image decoy then real media, return media bytes.
+
+    Observed on some aggregators (e.g. xhscdn / douyinbit mirrors):
+    1x1 PNG (~73 bytes) + MPEG-TS payload. Content-Type may still say image/png.
+    """
+    if not data or not _looks_like_image_header(data):
+        return None
+
+    candidates: list[int] = []
+
+    if data.startswith(b"\x89PNG"):
+        marker = b"IEND\xaeB`\x82"
+        idx = data.find(marker)
+        if idx != -1:
+            candidates.append(idx + len(marker))
+
+    if data[:3] == b"\xff\xd8\xff":
+        # JPEG EOI
+        idx = data.find(b"\xff\xd9")
+        if idx != -1:
+            candidates.append(idx + 2)
+
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        # GIF trailer 0x3B — only accept if trailer appears early (decoy)
+        idx = data.find(b";", 6, 4096)
+        if idx != -1:
+            candidates.append(idx + 1)
+
+    for offset in candidates:
+        # Decoy should be tiny; real media payload should dominate the blob.
+        if offset <= 0 or offset > 4096:
+            continue
+        rest = data[offset:]
+        if len(rest) < 188:
+            continue
+        if _is_media_payload(rest):
+            return rest
+
+    # Fallback: scan for MPEG-TS sync after a short image header.
+    limit = min(len(data), 4096)
+    for offset in range(1, limit):
+        if data[offset] == 0x47 and _is_mpeg_ts(data[offset:]):
+            # Require that a plausible image ended before this point
+            if offset <= 4096 and _looks_like_image_header(data):
+                return data[offset:]
+    return None
+
+
+def _unwrap_segment_payload(data: bytes) -> bytes:
+    """Return media bytes, stripping image decoy prefixes when present."""
+    stripped = _strip_image_decoy_prefix(data)
+    return stripped if stripped is not None else data
+
+
+def _classify_segment_content(content_type: str, data: bytes) -> str:
+    """按 content-type 与文件头 magic 判断分片真实类型（不依赖扩展名）。
+
+    返回:
+      "media"  —— 视频/音频（含 PNG 诱饵头后的 TS/fMP4，以及伪装扩展名的真视频）
+      "image"  —— 真图片（不能合并为 mp4）
+      "error"  —— HTML 错误页 / 空响应（CDN 防盗链或请求头不对）
+    """
+    ct = (content_type or "").lower()
+    if not data:
+        return "error"
+    if _looks_like_html_error(data):
+        return "error"
+
+    payload = _unwrap_segment_payload(data)
+    if payload is not data and _is_media_payload(payload):
+        return "media"
+    if _is_media_payload(payload):
+        return "media"
+
+    # Pure image (no media after decoy stripping)
+    if _looks_like_image_header(data) and payload is data:
+        return "image"
+
+    # 无字节特征时，用 content-type 兜底：图片/网页明确拒绝，其余当作媒体处理。
+    if "text/html" in ct:
+        return "error"
+    if ct.startswith("image/"):
+        return "image"
+    return "media"
 
 
 def cleanup_temp_files(output_dir: Path, output_name: str) -> None:
@@ -183,7 +346,27 @@ class HlsDownloader:
 
 
     def _get(self, url: str, headers: dict[str, str]) -> requests.Response:
-        """Make a GET request with SSL error fallback for proxy environments.
+        """Make a GET request, auto-retrying without Referer when the CDN rejects it.
+
+        Some CDNs (Bytedance/Douyin: zjcdn.com, douyinvod.com, etc.) enforce an
+        "empty-Referer allowed" hotlink policy: requests carrying a page Referer
+        get 403. If a 403 comes back while we sent a Referer, drop it and retry.
+        """
+        response = self._get_once(url, headers)
+        if response.status_code == 403 and any(k.lower() == "referer" for k in headers):
+            no_referer_headers = {k: v for k, v in headers.items() if k.lower() != "referer"}
+            if no_referer_headers != headers:
+                import warnings
+                warnings.warn(
+                    f"HTTP 403 with Referer on {url[:80]!r}; retrying without Referer "
+                    "(CDN may enforce empty-Referer hotlink policy)",
+                    stacklevel=3,
+                )
+                response = self._get_once(url, no_referer_headers)
+        return response
+
+    def _get_once(self, url: str, headers: dict[str, str]) -> requests.Response:
+        """Single GET attempt with SSL error fallback for proxy environments.
 
         Some local proxies (Clash/Mihomo) do HTTPS MITM with a self-signed CA,
         which can cause SSL verification errors. We try with verification first,
@@ -206,6 +389,7 @@ class HlsDownloader:
             headers["Referer"] = referer
         response = self._get(url, headers)
         response.raise_for_status()
+        content_type = response.headers.get("Content-Type", "")
         text = response.text.lstrip("\ufeff")
         if is_master_playlist(text):
             master = parse_master_playlist(text, url)
@@ -214,6 +398,12 @@ class HlsDownloader:
                 raise ValueError("主播放列表中没有可用变体")
             # Pass master URL as Referer when fetching variant playlist
             return self.fetch_playlist(variant.url, referer=url)
+        if not _is_m3u8_response(content_type, text):
+            # 非 HLS 响应（mp4/flv 等直链媒体）：把 URL 本身当作唯一分片直接下载
+            return MediaPlaylist(
+                url=url,
+                segments=[Segment(index=0, url=url, duration=0.0)],
+            )
         return parse_media_playlist(text, url)
 
     def load_key(self, key_url: str) -> bytes:
@@ -245,12 +435,41 @@ class HlsDownloader:
         if not playlist.segments:
             raise ValueError("播放列表中没有可下载分片")
 
-        track_dir = output_dir / f"{track_name}_segments"
-        track_dir.mkdir(parents=True, exist_ok=True)
-
         # Use the playlist URL as Referer for segment requests — CDNs expect this.
         segment_headers = dict(self.headers)
         segment_headers["Referer"] = playlist.url
+
+        # 第一步真实类型识别（按内容，不按扩展名）：下载首个分片检查字节，
+        # 既能「识别伪装成 .png 的真视频」并正常放行，也能在分片是图片/错误页时
+        # 提前报错，避免把垃圾拼成损坏/近空的 mp4。
+        first_seg = playlist.segments[0]
+        try:
+            probe_resp = self._get(first_seg.url, segment_headers)
+        except Exception as exc:
+            raise RuntimeError(
+                f"无法探测首个分片（真实类型识别）: {first_seg.url}: {exc}"
+            ) from exc
+        if not probe_resp.ok:
+            raise ValueError(
+                f"该播放列表的首个分片请求失败 (HTTP {probe_resp.status_code})，"
+                f"很可能是 CDN 防盗链或 Referer/Authorization 校验失败。请确认链接可直接访问。"
+            )
+        probe_cls = _classify_segment_content(
+            probe_resp.headers.get("Content-Type", ""), probe_resp.content
+        )
+        if probe_cls == "image":
+            raise ValueError(
+                "该播放列表的分片不是视频流（首个分片经内容识别为纯图片，"
+                "已尝试剥离 PNG/JPEG 诱饵头仍无视频载荷）。请确认 m3u8 来源是否为真实视频。"
+            )
+        if probe_cls == "error":
+            raise ValueError(
+                "该播放列表的分片返回非媒体内容（首个分片经内容识别为错误页/空响应，"
+                "很可能是 CDN 防盗链或 Referer 校验失败）。请检查链接或请求头。"
+            )
+
+        track_dir = output_dir / f"{track_name}_segments"
+        track_dir.mkdir(parents=True, exist_ok=True)
 
         completed = 0
         total = len(playlist.segments)
@@ -264,7 +483,21 @@ class HlsDownloader:
                 try:
                     response = self._get(segment.url, segment_headers)
                     if response.ok and response.content:
-                        data = response.content
+                        # 按内容（非扩展名）识别分片真实类型：放行 PNG 诱饵头后的真 TS/fMP4，
+                        # 拒绝纯图片与错误页，避免写成垃圾分片继续拼接。
+                        cls = _classify_segment_content(
+                            response.headers.get("Content-Type", ""), response.content
+                        )
+                        if cls == "error":
+                            raise RuntimeError(
+                                f"分片返回非媒体内容（错误页/空响应, HTTP {response.status_code}）: {segment.url}"
+                            )
+                        if cls == "image":
+                            raise RuntimeError(
+                                f"分片经内容识别为图片而非视频（扩展名伪装无效）: {segment.url}"
+                            )
+                        # Strip image-decoy prefixes (1x1 PNG/JPEG + MPEG-TS) before saving.
+                        data = _unwrap_segment_payload(response.content)
                         if segment.key is not None:
                             if segment.key.method != "AES-128":
                                 raise ValueError(f"暂不支持 METHOD={segment.key.method}")
@@ -293,9 +526,16 @@ class HlsDownloader:
                     progress_callback(track_name, completed, total, str(file_path.name))
 
         segment_files.sort()
+        segment_files = validate_concat_segments(segment_files)
         list_path = write_concat_list(output_dir / f"{track_name}.txt", segment_files)
-        output_path = output_dir / (f"{track_name}.m4a" if "audio" in track_name else f"{track_name}.mp4")
-        run_command(build_concat_command(list_path, output_path, ffmpeg_bin=self.ffmpeg_bin))
+        is_audio = "audio" in track_name
+        output_path = output_dir / (f"{track_name}.m4a" if is_audio else f"{track_name}.mp4")
+        run_command(build_concat_command(
+            list_path,
+            output_path,
+            ffmpeg_bin=self.ffmpeg_bin,
+            apply_audio_bsf=is_audio,
+        ))
         return output_path
 
     def download_from_candidate(

@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "Quark Share Explorer",
+  "version": "0.1.0",
+  "description": "索引当前打开的夸克网盘分享文件目录，支持批量选择、官方下载交接、可选批量直下与清单导出。",
+  "permissions": [
+    "sidePanel",
+    "storage"
+  ],
+  "optional_permissions": [
+    "downloads"
+  ],
+  "optional_host_permissions": [
+    "https://drive-pc.quark.cn/*"
+  ],
+  "action": {
+    "default_title": "打开 Quark Share Explorer 侧边栏",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://pan.quark.cn/s/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
